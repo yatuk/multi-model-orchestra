@@ -89,13 +89,16 @@ class H(BaseHTTPRequestHandler):
         else:
             self.reply(500, {"error": {"message": "boom"}})
 
+# Plain TCP bind: HTTPServer's own bind does a reverse DNS lookup that takes seconds on macOS runners.
+import socketserver
+HTTPServer.server_bind = socketserver.TCPServer.server_bind
 srv = HTTPServer(("127.0.0.1", 0), H)
 open(sys.argv[1], "w").write(str(srv.server_address[1]))
 srv.serve_forever()
 PYEOF
 "$PY" "$T/server.py" "$T/port" &
 SRV=$!
-for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+for _ in $(seq 1 300); do [ -s "$T/port" ] && break; sleep 0.1; done
 [ -s "$T/port" ] || { echo "FAIL fake server did not start"; exit 1; }
 KEY="sk-test-SECRET-0123456789"
 export MMO_API_FAKE_URL="http://127.0.0.1:$(cat "$T/port")/v1" MMO_API_FAKE_KEY="$KEY"

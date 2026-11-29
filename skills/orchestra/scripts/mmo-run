@@ -255,15 +255,39 @@ exec_with_timeout() {
       exec "$TIMEOUT_BIN" -k 10 "$TIMEOUT" "${CMD[@]}"
     fi
   fi
-  exec "$PY" -c '
+  # Native Windows Python cannot start a script with a shebang or a .cmd shim, and Git Bash rewrites
+  # arguments that look like paths on the way to it. So there the command goes back through this bash.
+  local sh=""
+  if command -v cygpath >/dev/null 2>&1; then
+    sh="$(cygpath -w "$BASH" 2>/dev/null || true)"
+    export MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1
+  fi
+  MMO_BASH="$sh" exec "$PY" -c '
 import os, signal, subprocess, sys
 secs = int(sys.argv[1])
+SIGKILL = getattr(signal, "SIGKILL", 9)   # Windows has no SIGKILL
 cmd = sys.argv[2:]
 kw = {"start_new_session": True} if hasattr(os, "setsid") else {}
+BASH = os.environ.get("MMO_BASH") if os.name == "nt" else None
+PGFILE = None
+if BASH:
+    # The inner bash leads its own process group and writes its id, so the whole lane can be killed:
+    # taskkill does not follow the children of an MSYS process.
+    import tempfile
+    fd, PGFILE = tempfile.mkstemp(prefix="mmo-pg-"); os.close(fd)
+    os.environ["MMO_PGFILE"] = PGFILE
+    cmd = [BASH, "-c", "echo $$ > \"$MMO_PGFILE\"; unset MSYS2_ARG_CONV_EXCL MSYS_NO_PATHCONV MMO_BASH MMO_PGFILE; exec \"$@\"", "mmo-run"] + cmd
 p = subprocess.Popen(cmd, **kw)
 def _kill_proc(sig):
     try:
-        if hasattr(os, "killpg") and hasattr(os, "setsid"):
+        if BASH:
+            pg = open(PGFILE).read().strip()
+            name = "KILL" if sig == SIGKILL else "TERM"
+            if pg.isdigit():
+                subprocess.run([BASH, "-c", "kill -%s -- -%s" % (name, pg)], capture_output=True)
+            if name == "KILL" or not pg.isdigit():
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        elif hasattr(os, "killpg") and hasattr(os, "setsid"):
             os.killpg(p.pid, sig)
         elif sig == signal.SIGTERM:
             p.terminate()
@@ -276,10 +300,12 @@ def _on_term(signum, _frame):
     try:
         p.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        _kill_proc(signal.SIGKILL)
+        _kill_proc(SIGKILL)
         p.wait()
     sys.exit(128 + signum)
 signal.signal(signal.SIGTERM, _on_term)
+import atexit
+atexit.register(lambda: PGFILE and os.path.exists(PGFILE) and os.remove(PGFILE))
 try:
     rc = p.wait(timeout=secs)
     sys.exit(128 - rc if rc < 0 else rc)
@@ -288,7 +314,7 @@ except subprocess.TimeoutExpired:
     try:
         p.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        _kill_proc(signal.SIGKILL)
+        _kill_proc(SIGKILL)
         p.wait()
     sys.exit(124)
 ' "$TIMEOUT" "${CMD[@]}"

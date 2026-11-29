@@ -37,14 +37,17 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers(); self.wfile.write(data)
     do_GET = do_POST = do_DELETE = handle_one
+# Plain TCP bind: HTTPServer's own bind does a reverse DNS lookup that takes seconds on macOS runners.
+import socketserver
+http.server.HTTPServer.server_bind = socketserver.TCPServer.server_bind
 s = http.server.HTTPServer(("127.0.0.1", 0), H)
-open(portfile, "w").write(str(s.server_port))
+open(portfile, "w").write(str(s.server_address[1]))
 s.serve_forever()
 EOF
 echo '{}' > "$T/routes.json"
 "$PY" "$T/server.py" "$T/routes.json" "$T/reqs.log" "$T/port" &
 SRV=$!
-for _ in $(seq 100); do [ -s "$T/port" ] && break; sleep 0.1; done
+for _ in $(seq 300); do [ -s "$T/port" ] && break; sleep 0.1; done
 [ -s "$T/port" ] || { echo "FAIL fake server did not start"; exit 1; }
 URL="http://127.0.0.1:$(cat "$T/port")"
 
