@@ -19,8 +19,14 @@ export MMO_KEYS_FILE="$T/no-such-keys.env"
 
 # The fake server decides what to do from the model name in the request body.
 cat > "$T/server.py" <<'PYEOF'
-import json, sys
+import json, socketserver, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class FastHTTPServer(HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.socket.getsockname()[1]
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -52,17 +58,15 @@ class H(BaseHTTPRequestHandler):
         else:
             self.reply(500, {"error": {"message": "boom"}})
 
-# Plain TCP bind: HTTPServer's own bind does a reverse DNS lookup that takes seconds on macOS runners.
-import socketserver
-HTTPServer.server_bind = socketserver.TCPServer.server_bind
-srv = HTTPServer(("127.0.0.1", 0), H)
-open(sys.argv[1], "w").write(str(srv.server_address[1]))
+srv = FastHTTPServer(("127.0.0.1", 0), H)
+with open(sys.argv[1], "w") as _f:
+    _f.write(str(srv.server_address[1]))
 srv.serve_forever()
 PYEOF
 : > "$T/seen"
 "$PY" "$T/server.py" "$T/port" "$T/seen" &
 SRV=$!
-for _ in $(seq 1 300); do [ -s "$T/port" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 [ -s "$T/port" ] || { echo "FAIL fake server did not start"; exit 1; }
 export MMO_API_FAKE_URL="http://127.0.0.1:$(cat "$T/port")/v1"
 export MMO_API_FAKE_KEY="$KEY"
