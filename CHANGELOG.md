@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+- **otomode: pushes blocked at the remote.** The hook reads command lines, so a script the agent wrote got
+  past it. While otomode is on every remote's push address points at `otomode-blocked://...`, so no push
+  leaves however it is started (a script, `--no-verify`, an alias); `off` restores each remote's own push
+  addresses and leaves one someone changed meanwhile alone. From the comments on the dev.to post.
+- **otomode: resume commits what passed.** `checked T<n> --worktree DIR` notes the git tree a task's check
+  passed on (the run's own OTOMODE.md, QUESTIONS.md and .otomode/ left out); `--verify` tells a resumed run
+  whether the worktree still holds exactly that tree, so it commits without checking again or checks again
+  when anything changed.
 - **Anthropic overload is a limit, not a failure** by @yogeshchoudhary555 (#15): `overloaded_error` now
   classifies as `limit`. A bare 529 does not, so a number in the output cannot fake one.
 - **gptme lane run for real** by @TimeToBuildBob (#14): read-only passes `-t read`, the lane is marked run

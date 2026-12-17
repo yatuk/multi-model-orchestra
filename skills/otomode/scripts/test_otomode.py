@@ -318,6 +318,86 @@ def write_plan(proj, lanes="strong=opus,sonnet · cheap=deepseek deepseek-v4-pro
                 "| T3 | c | todo |\n")
 
 
+def git_repo(d, name="repo"):
+    """A repository with one commit and a bare origin; returns (path, git runner)."""
+    repo, origin = os.path.join(d, name), os.path.join(d, name + "-origin.git")
+    run = lambda *a, cwd=None: subprocess.run(["git", "-C", cwd or repo, *a], capture_output=True, text=True)  # noqa: E731
+    subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+    os.makedirs(repo)
+    run("init", "-q")
+    run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "x")
+    run("remote", "add", "origin", origin)
+    return repo, run
+
+
+class PushGuard(unittest.TestCase):
+    def test_no_push_leaves_while_on_and_off_restores(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as d:
+            repo, git = git_repo(d)
+            git("remote", "add", "mirror", os.path.join(d, "repo-origin.git"))
+            git("config", "--add", "remote.mirror.pushurl", "https://mirror.example/own")
+            write_plan(repo)
+            out = json.loads(sh(home, "on", "--project", repo, "--session", "s1").stdout)
+            self.assertEqual(out["pushes"], "blocked at the remotes until otomode off")
+            # however it is spelled: plain, --no-verify, from a script
+            for cmd in (["push", "origin", "HEAD:main"], ["push", "--no-verify", "origin", "HEAD:main"]):
+                r = git(*cmd)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("otomode-blocked", r.stderr)
+            script = os.path.join(d, "p.sh")
+            with open(script, "w", encoding="utf-8", newline="\n") as f:
+                f.write(f'git -C "{repo}" push origin HEAD:main\n')
+            self.assertNotEqual(subprocess.run(["bash", script], capture_output=True).returncode, 0)
+            # a second `on` keeps the addresses saved by the first
+            sh(home, "on", "--project", repo, "--session", "s1", "--hours", "2")
+            off = json.loads(sh(home, "off").stdout)
+            self.assertEqual(sorted(off["push_guard"]["restored"]), ["mirror", "origin"])
+            self.assertEqual(git("config", "--get-all", "remote.origin.pushurl").stdout.strip(), "")
+            self.assertEqual(git("config", "--get-all", "remote.mirror.pushurl").stdout.strip(), "https://mirror.example/own")
+            self.assertEqual(git("push", "-q", "origin", "HEAD:main").returncode, 0)
+
+    def test_a_changed_pushurl_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as d:
+            repo, git = git_repo(d)
+            write_plan(repo)
+            sh(home, "on", "--project", repo, "--session", "s1")
+            git("config", "remote.origin.pushurl", "https://someone.example/set-it")
+            off = json.loads(sh(home, "off").stdout)
+            self.assertEqual(off["push_guard"]["left_as_is"], ["origin"])
+            self.assertEqual(git("config", "remote.origin.pushurl").stdout.strip(), "https://someone.example/set-it")
+
+    def test_not_a_repository_is_reported_not_fatal(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as proj:
+            write_plan(proj)
+            r = sh(home, "on", "--project", proj, "--session", "s1")
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("NOT blocked", json.loads(r.stdout)["pushes"])
+
+
+class Checked(unittest.TestCase):
+    def test_resume_commits_only_the_tree_that_passed(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as d:
+            repo, git = git_repo(d)
+            write_plan(repo)
+            self.assertNotEqual(sh(home, "checked", "T1", "--worktree", repo).returncode, 0)  # off
+            sh(home, "on", "--project", repo, "--session", "s1")
+            with open(os.path.join(repo, "a.go"), "w", encoding="utf-8") as f:
+                f.write("package a\n")
+            r = sh(home, "checked", "T1", "--worktree", repo)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("T1 check passed on tree", open(os.path.join(repo, "OTOMODE.md"), encoding="utf-8").read())
+            same = sh(home, "checked", "T1", "--worktree", repo, "--verify")
+            self.assertEqual(same.returncode, 0, same.stdout)
+            self.assertTrue(json.loads(same.stdout)["same"])
+            self.assertEqual(git("diff", "--cached", "--name-only").stdout.strip(), "")  # real index untouched
+            with open(os.path.join(repo, "a.go"), "a", encoding="utf-8") as f:
+                f.write("// changed after the check\n")
+            changed = sh(home, "checked", "T1", "--worktree", repo, "--verify")
+            self.assertEqual(changed.returncode, 1)
+            self.assertIn("run the check again", json.loads(changed.stdout)["next"])
+            self.assertEqual(sh(home, "checked", "T2", "--worktree", repo, "--verify").returncode, 1)  # never checked
+
+
 class GapRules(unittest.TestCase):
     def rules(self, cmd):
         return otomode.gap_rules("Bash", {"command": cmd})

@@ -18,6 +18,7 @@ $OTO log "<text>"                             # "- HH:MM <text>" into the OTOMOD
 $OTO gate [--percent P --reset ISO]           # go / stop / unknown (with why) before each task
 $OTO lane T<n> <lane>                         # record a Claude lane launch (scoreboard)
 $OTO merged T<n> --quick-exit <code>          # after each cherry-pick: the quick check's exit code
+$OTO checked T<n> --worktree DIR [--verify]  # note the tree a task's check passed on; --verify compares
 $OTO cron [--watchdog ID] [--resume ID]       # record cron job ids in the state
 $OTO score                                    # per-lane first-try passes from lanes.jsonl
 ```
@@ -39,6 +40,13 @@ removes it); it does nothing while otomode is off. For usage in the CLI use
   the end report. Bash is judged by the commands that would run (echo and
   commit messages may name them); unparseable lines and PowerShell by
   whole-text regex.
+
+The hook reads command lines, so a script the agent writes and then runs
+gets past it. Pushes have a second guard that does not read anything: `on`
+points every remote's push address of the project at
+`otomode-blocked://...`, so a push fails however it is started (a script,
+`git push --no-verify`, an alias), and `off` puts each remote's own push
+addresses back (a remote someone changed meanwhile is left as it is).
 
 Denial classes: `off_limits` (as designed), `question`, `allowlist_gap` (a
 prompt the start round did not allow; a compound command gets one suggested
@@ -132,7 +140,8 @@ one allow rule covers mmo-run, mmo-check and mmo-roster.
    (`<lane> <model>`, a space, no slash); never compose or shorten them.
 6. Turn the hook on: `$OTO on --project "<repo root>" --hours <N>`. It
    refuses without a `Lanes:` line naming a lane (`--force`: do not) or a
-   session id (`--all-sessions` only if the user asks).
+   session id (`--all-sessions` only if the user asks). Its `pushes` line says
+   whether the remotes are blocked; "NOT blocked" goes into OTOMODE.md.
 7. Schedule the watchdog with CronCreate: cron `17 * * * *`, recurring, prompt
    `otomode watchdog`; then `$OTO cron --watchdog <id>` (the state is the
    reliable record) and the id in OTOMODE.md.
@@ -204,8 +213,9 @@ Before each task: the usage gate (section 3) and the deadline check (past
    `TOOL mmo-check -C <worktree> --base otomode/<stamp> --cmd "<task check>" --allow <glob> --out <repo>/.otomode/T<n>.check.md`
    (one `--allow` per `Files` glob; `--red` when the task adds tests;
    `--strict-tests` when the task must not alter existing tests) as one
-   simple command, and read the header line of the out file. Exit 0 pass: go
-   to step 4. 1 fail, 4 timeout: a failed try. 3 policy (files outside
+   simple command, and read the header line of the out file. Exit 0 pass:
+   `$OTO checked T<n> --worktree <worktree>` (it notes the exact tree that
+   passed), then step 4. 1 fail, 4 timeout: a failed try. 3 policy (files outside
    `Files`, or protected): reject as a failed try, or keep it only with the
    reason in Notes. 5 not-red: the new test passes without the change, so it
    does not test it; a failed try. Read the report and the diff, not the
@@ -260,8 +270,10 @@ Run `$OTO status`. If off, do nothing. Otherwise rebuild from OTOMODE.md and
 `.otomode/`, run `TOOL mmo-roster show --file <repo>/.otomode/roster.json`; on
 exit 3 probe again and rewrite `Lanes:` (a lane that is back returns; log the
 change). Gate, and continue from the first unsettled task. A task left
-`running` is checked first: if its worktree has a change, verify it (loop
-step 3); otherwise restart it (it counts as a try).
+`running` is checked first: `$OTO checked T<n> --worktree <worktree> --verify`
+exit 0 means its check passed on exactly what is there now: go straight to
+loop step 4 (commit), without checking again. Exit 1 with a change in the
+worktree: verify it (loop step 3); no change: restart it (it counts as a try).
 
 ## 5. `otomode watchdog` (hourly cron)
 
@@ -282,7 +294,8 @@ Quick and cheap, no new work unless the loop has stalled:
 In this order:
 
 1. `$OTO off` first, so the hook stops denying before anything else. Keep its
-   `cleanup_left_for_you`, `denials_by_class` and `suggested_allow_rules`.
+   `cleanup_left_for_you`, `denials_by_class` and `suggested_allow_rules`; its
+   `push_guard` says which remotes got their push addresses back.
 2. CronDelete the watchdog and any resume cron (CronList to find them).
 3. A short report, under 15 lines: tasks done (commit hashes), blocked or
    failed with the reason, the branch name, the full check's result, the

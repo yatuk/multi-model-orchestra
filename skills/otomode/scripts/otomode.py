@@ -35,6 +35,7 @@ import json  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 from datetime import datetime  # noqa: E402
@@ -650,6 +651,104 @@ def git_exclude(project, lines=(".otomode/", "QUESTIONS.md")):
         return {"path": None, "added": [], "error": str(e)[:200]}
 
 
+# While otomode is on every remote of the project pushes to an address no
+# transport accepts, so no push leaves the machine however it is spelled: a
+# script the agent wrote, `git push --no-verify`, an alias. The hook's rules
+# read command lines; this one does not depend on them. `off` puts each
+# remote's own push addresses back (none: the fetch address again).
+BLOCKED_PUSH_URL = "otomode-blocked://push-is-off-until-otomode-off"
+
+
+def _git(project, *args, timeout=20):
+    return subprocess.run(["git", "-C", project, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def push_guard_on(project, earlier=None):
+    """Point every remote's pushurl at BLOCKED_PUSH_URL; returns {remotes: {name: [own pushurls]}, error}.
+    earlier is the previous run's record: a remote already blocked keeps the addresses saved then."""
+    earlier = (earlier or {}).get("remotes") or {}
+    try:
+        r = _git(project, "remote")
+        if r.returncode != 0:
+            return {"remotes": {}, "error": (r.stderr.strip() or "not a git repository")[:200]}
+        saved = {}
+        for name in r.stdout.split():
+            urls = _git(project, "config", "--get-all", f"remote.{name}.pushurl").stdout.split()
+            saved[name] = earlier.get(name, []) if urls == [BLOCKED_PUSH_URL] else urls
+            _git(project, "config", "--unset-all", f"remote.{name}.pushurl")
+            if _git(project, "config", "--add", f"remote.{name}.pushurl", BLOCKED_PUSH_URL).returncode != 0:
+                return {"remotes": saved, "error": f"could not block pushes to {name}"}
+        return {"remotes": saved, "error": None}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"remotes": {}, "error": str(e)[:200]}
+
+
+def push_guard_off(project, guard):
+    """Give each blocked remote its own push addresses back. A remote whose pushurl someone changed
+    since is left as it is."""
+    restored, left = [], []
+    for name, urls in ((guard or {}).get("remotes") or {}).items():
+        try:
+            now_urls = _git(project, "config", "--get-all", f"remote.{name}.pushurl").stdout.split()
+            if now_urls != [BLOCKED_PUSH_URL]:
+                left.append(name)
+                continue
+            _git(project, "config", "--unset-all", f"remote.{name}.pushurl")
+            for u in urls:
+                _git(project, "config", "--add", f"remote.{name}.pushurl", u)
+            restored.append(name)
+        except (OSError, subprocess.SubprocessError):
+            left.append(name)
+    return {"restored": restored, "left_as_is": left}
+
+
+def worktree_tree(worktree):
+    """The git tree of everything in worktree as it is now (tracked, changed and untracked files,
+    .gitignore applied; the run's own OTOMODE.md, QUESTIONS.md and .otomode/ as they were committed),
+    written through a scratch index so the real index is untouched."""
+    fd, index = tempfile.mkstemp(prefix="otomode-index-")
+    os.close(fd)
+    os.remove(index)
+    env = dict(os.environ, GIT_INDEX_FILE=index)
+    try:
+        # the run's own notes change while it runs; they are not the task's work
+        own = [":(exclude)OTOMODE.md", ":(exclude)QUESTIONS.md", ":(exclude).otomode"]
+        for args in (["read-tree", "HEAD"], ["add", "-A", "--", ".", *own]):
+            r = subprocess.run(["git", "-C", worktree, *args], env=env, capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr.strip() or "git failed")[:200])
+        r = subprocess.run(["git", "-C", worktree, "write-tree"], env=env, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr.strip() or "git write-tree failed")[:200])
+        return r.stdout.strip()
+    finally:
+        if os.path.exists(index):
+            os.remove(index)
+
+
+def record_checked(task, worktree, verify=False):
+    """`checked T<n> --worktree DIR`: note the tree the task's check passed on. With --verify: exit 0
+    only when the worktree still holds exactly that tree (a resumed run commits without checking again)."""
+    try:
+        tree = worktree_tree(worktree)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+        return 2, {"error": f"could not read {worktree}: {e}"}
+    with StateLock():
+        state = load_state()
+        if not state:
+            return 2, {"error": "otomode is off: nothing recorded"}
+        checked = state.setdefault("checked", {})
+        if verify:
+            rec = checked.get(task)
+            same = bool(rec) and rec.get("tree") == tree
+            return (0 if same else 1), {"task": task, "same": same, "tree": tree, "checked": rec,
+                                        "next": "commit it (loop step 4)" if same else "run the check again (loop step 3)"}
+        checked[task] = {"tree": tree, "worktree": os.path.abspath(worktree), "at": now()}
+        save_state(state)
+    line = log_line(f"{task} check passed on tree {tree[:12]}", state["project"])
+    return 0, {"logged": line, "tree": tree}
+
+
 def turn_on(args):
     """`on`: returns (exit code, output). Refuses without a lineup trace or a session binding."""
     opts = parse_opts(args, flags=("--force", "--all-sessions"))
@@ -664,12 +763,17 @@ def turn_on(args):
         return 2, {"on": False, "error": f"{problem}. Run mmo-roster probe and lineup, show the lineup to the "
                    "user in the start round, and write the Lanes: line (or pass --force)."}
     hours = float(opts.get("--hours", "6"))
+    with StateLock():
+        before = load_state()
+    guard = push_guard_on(project, (before or {}).get("push_guard") if (before or {}).get("project") == project else None)
     state = {"project": project, "hours": hours, "started": now(),
              "ends": datetime.fromtimestamp(time.time() + hours * 3600).strftime("%Y-%m-%d %H:%M"),
-             "session_id": session, "denied": 0, "denials": {c: 0 for c in CLASSES}, "allowlist_gaps": []}
+             "session_id": session, "denied": 0, "denials": {c: 0 for c in CLASSES}, "allowlist_gaps": [],
+             "push_guard": guard}
     with StateLock():
         save_state(state)
     return 0, {**state, "git_exclude": git_exclude(project),
+               "pushes": "blocked at the remotes until otomode off" if not guard["error"] else f"NOT blocked: {guard['error']}",
                "forced_without_lanes": bool(problem),
                "reminder": "The lineup (mmo-roster lineup) must have been shown to the user in the start round."}
 
@@ -785,6 +889,13 @@ def main():
         rc, out = record_merged(args[1], code)
         print(json.dumps(out, indent=2))
         sys.exit(rc)
+    elif cmd == "checked":
+        opts = parse_opts(args[2:], flags=("--verify",))
+        if len(args) < 2 or args[1].startswith("-") or "--worktree" not in opts:
+            sys.exit("usage: otomode.py checked T<n> --worktree DIR [--verify]")
+        rc, out = record_checked(args[1], opts["--worktree"], verify=bool(opts.get("--verify")))
+        print(json.dumps(out, indent=2))
+        sys.exit(rc)
     elif cmd == "cron":
         rc, out = record_cron(parse_opts(args[1:]))
         print(json.dumps(out, indent=2))
@@ -795,9 +906,10 @@ def main():
             if os.path.exists(STATE_FILE):
                 os.replace(STATE_FILE, os.path.join(STATE_DIR, "last-run.json"))
         cleanup = [b["command"] for b in (state or {}).get("blocked", [])]
+        pushes = push_guard_off(state["project"], state.get("push_guard")) if state else None
         quick = quick_summary(state)["text"] if state else None
         print(json.dumps({"off": True, **denial_report(state), "quick_check": quick,
-                          "cleanup_left_for_you": cleanup, "was": state}, indent=2))
+                          "cleanup_left_for_you": cleanup, "push_guard": pushes, "was": state}, indent=2))
     elif cmd == "status":
         state = load_state()
         out = {"on": bool(state), "bound_to_session": bound_to(state), **denial_report(state)}
