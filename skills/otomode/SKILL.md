@@ -39,7 +39,8 @@ removes it); it does nothing while otomode is off. For usage in the CLI use
   regexes in `~/.config/mmo/otomode-block` or `$MMO_OTOMODE_BLOCK`), logged for
   the end report. Bash is judged by the commands that would run (echo and
   commit messages may name them); unparseable lines and PowerShell by
-  whole-text regex.
+  whole-text regex. Each denial names the rule that fired (the command
+  judged, a regex rule, or the MCP name word).
 
 The hook reads command lines, so a script the agent writes and then runs
 gets past it. Pushes have a second guard that does not read anything: `on`

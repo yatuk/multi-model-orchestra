@@ -39,6 +39,8 @@ ALLOWED = [
     "git merge-base --is-ancestor otomode/2026-11-21-1251 HEAD",
     "git log --oneline otomode/x..otomode-ds/T1",
     "git restore --staged file.go",
+    "git rm -r --cached node_modules",
+    "git rm --cached .env",
     "git branch --show-current",
     "git worktree add ../wt-ds-T1 -b otomode-ds/T1",
     "FOO=1 BAR=2 npm run build",
@@ -252,9 +254,13 @@ class Helper(unittest.TestCase):
             self.assertEqual(run("hook", stdin=event("echo 'docker rm x' >> QUESTIONS.md")).stdout, "")
             out = json.loads(run("hook", stdin=event("docker rm -f pg-test")).stdout)
             self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("command: docker rm -f pg-test", json.dumps(out))  # which rule fired
             off = json.loads(run("off").stdout)
             self.assertEqual(off["cleanup_left_for_you"], ["docker rm -f pg-test"])
-            self.assertIn("docker rm -f pg-test", open(os.path.join(proj, "QUESTIONS.md"), encoding="utf-8").read())
+            self.assertEqual(off["was"]["blocked"][0]["rule"], "command: docker rm -f pg-test")
+            questions = open(os.path.join(proj, "QUESTIONS.md"), encoding="utf-8").read()
+            self.assertIn("docker rm -f pg-test", questions)
+            self.assertIn("Rule: `command: docker rm -f pg-test`", questions)
 
     def test_denial_classes(self):
         """Each denial gets a class; allowlist gaps come back as deduplicated allow-rule suggestions."""
@@ -372,6 +378,24 @@ class PushGuard(unittest.TestCase):
             r = sh(home, "on", "--project", proj, "--session", "s1")
             self.assertEqual(r.returncode, 0)
             self.assertIn("NOT blocked", json.loads(r.stdout)["pushes"])
+
+
+class RuleNames(unittest.TestCase):
+    def test_the_rule_that_fired_is_named(self):
+        self.assertEqual(cmdscan.bash_rule("timeout 30 git push origin x"), ("git push", "command: git push origin x"))
+        self.assertEqual(cmdscan.bash_rule("git rm --cached a && rm b"), ("delete", "command: rm b"))
+        self.assertEqual(cmdscan.bash_rule("go test ./..."), (None, None))
+        label, rule = otomode.blocked_rule("PowerShell", {"command": "Remove-Item x"})
+        self.assertEqual(label, "delete (Remove-Item)")
+        self.assertTrue(rule.startswith("regex rule "), rule)
+        self.assertEqual(otomode.blocked_rule("mcp__x__send_message", {}), ("sends, deletes or deploys", "MCP tool name word: send"))
+
+    def test_git_rm_cached_only_untracks(self):
+        for cmd in ("git rm --cached a.txt", "git rm -r --cached build/", "git -C repo rm --cached x"):
+            self.assertIsNone(cmdscan.bash_reason(cmd), cmd)
+            self.assertIsNone(cmdscan.regex_reason(cmd), cmd)
+        for cmd in ("git rm a.txt", "git rm -rf build/"):
+            self.assertEqual(cmdscan.bash_reason(cmd), "delete (git rm)", cmd)
 
 
 class Checked(unittest.TestCase):

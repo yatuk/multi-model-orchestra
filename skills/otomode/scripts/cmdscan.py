@@ -303,11 +303,17 @@ def check_script(text, depth=0):
     return None
 
 
+# The simple command judged last: when check_script returns a label it is
+# the one that fired (wrappers recurse inward, the first label ends the walk).
+_last = []
+
+
 def check_argv(argv, depth=0):
     """Return a block label (or STDIN_SHELL) for one simple command, else None."""
     if depth > 8:
         raise Unsure("nested too deep")
     argv = list(argv)
+    _last[:] = argv
     while argv and (argv[0] in KEYWORDS or ASSIGN.match(argv[0])):
         argv.pop(0)
     if not argv:
@@ -437,7 +443,8 @@ def _git(args):
     if sub in ("push", "send-email"):
         return "git push"
     if sub == "rm":
-        return "delete (git rm)"
+        # --cached only untracks: the file stays on disk
+        return None if "--cached" in flags else "delete (git rm)"
     if sub == "branch":
         if flags & {"-d", "-D", "--delete"} or any(re.match(r"^-[a-zA-Z]*[dD]", x) for x in a):
             return "delete branch"
@@ -704,7 +711,7 @@ def _curl(args):
 C = r"(^|[;&|(]\s*|\bsudo\s+|\bxargs\s+)"
 REGEX_RULES = [
     (C + r"rm\s", "delete (rm)"),
-    (r"\bgit\s+rm\s", "delete (git rm)"),
+    (r"\bgit\s+rm\s(?!.*--cached)", "delete (git rm)"),
     (C + r"(rmdir|del|erase|shred|unlink|rd|truncate)\s", "delete"),
     (C + r"dd\s+.*\bof=", "overwrite file (dd)"),
     (r"\b(Remove-Item|Clear-Content)\b", "delete (Remove-Item)"),
@@ -735,21 +742,41 @@ REGEX_RULES = [
 ]
 
 
-def regex_reason(text):
-    for pattern, label in REGEX_RULES:
+def regex_rule(text):
+    """(label, rule) of the first regex rule that matches text, else (None, None)."""
+    for n, (pattern, label) in enumerate(REGEX_RULES, 1):
         if re.search(pattern, text, re.I):
-            return label
-    return None
+            return label, f"regex rule {n}: {pattern}"
+    return None, None
+
+
+def regex_reason(text):
+    return regex_rule(text)[0]
 
 
 def powershell_reason(text):
     return regex_reason(text)
 
 
+def _shown(argv, limit=4):
+    words = [w.replace(DYN, "$…") for w in argv[:limit]]
+    return " ".join(words) + (" …" if len(argv) > limit else "")
+
+
+def bash_rule(text):
+    """(label, rule) for a Bash command line: the label as bash_reason gives it and which rule fired
+    (the command that was judged, or the regex rule after a parse fallback); (None, None) to allow."""
+    try:
+        _last[:] = []
+        label = check_script(text)
+        if label is STDIN_SHELL or not label:
+            return None, None
+        return label, f"command: {_shown(_last)}" if _last else "command"
+    except Unsure as e:
+        label, rule = regex_rule(text)
+        return label, (f"{rule} (could not parse: {e})" if label else None)
+
+
 def bash_reason(text):
     """Block label for a Bash command line, or None. Unparseable means regex fallback."""
-    try:
-        label = check_script(text)
-        return None if label is STDIN_SHELL else label
-    except Unsure:
-        return regex_reason(text)
+    return bash_rule(text)[0]

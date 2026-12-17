@@ -301,20 +301,26 @@ def describe_ask(tool_input):
     return "\n".join(lines)
 
 
-def blocked_reason(tool, tool_input):
+def blocked_rule(tool, tool_input):
+    """(label, rule): why the call is refused and which rule fired, or (None, None)."""
     if tool in ("Bash", "PowerShell"):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import cmdscan  # next to this script; only loaded while otomode is on
         cmd = str(tool_input.get("command", ""))
-        return cmdscan.bash_reason(cmd) if tool == "Bash" else cmdscan.powershell_reason(cmd)
+        return cmdscan.bash_rule(cmd) if tool == "Bash" else cmdscan.regex_rule(cmd)
     if tool.startswith("mcp__"):
         short_name = tool.split("__")[-1]
-        if BLOCKED_TOOL_WORDS.search(short_name):
-            return "sends, deletes or deploys"
+        m = BLOCKED_TOOL_WORDS.search(short_name)
+        if m:
+            return "sends, deletes or deploys", f"MCP tool name word: {m.group(2).lower()}"
         for rx in load_extra_mcp_blocks():
             if rx.search(short_name) or rx.search(tool):
-                return "call a blocked MCP tool"
-    return None
+                return "call a blocked MCP tool", f"custom block: {rx.pattern}"
+    return None, None
+
+
+def blocked_reason(tool, tool_input):
+    return blocked_rule(tool, tool_input)[0]
 
 
 def emit(event, reason):
@@ -351,16 +357,17 @@ def hook():
             log_question(cur, "question", "question", tool, describe_ask(tool_input))
         emit(name, f"Question not shown: {tool}.{tail}")
         return
-    label = blocked_reason(tool, tool_input)
+    label, rule = blocked_rule(tool, tool_input)
     if label:
         with StateLock():
             cur = load_state() or state
             if tool in ("Bash", "PowerShell"):  # listed as "cleanup left for you" at the end
                 cur.setdefault("blocked", []).append(
-                    {"time": now(), "tool": tool, "why": label, "command": short(tool_input.get("command", ""), 400)})
+                    {"time": now(), "tool": tool, "why": label, "rule": rule, "command": short(tool_input.get("command", ""), 400)})
                 del cur["blocked"][:-50]
-            log_question(cur, "off_limits", f"blocked ({label})", tool, "```\n" + short(tool_input) + "\n```")
-        emit(name, f"Blocked by otomode rule: never {label}.{tail}")
+            log_question(cur, "off_limits", f"blocked ({label})", tool,
+                         f"Rule: `{short(rule, 300)}`\n\n```\n" + short(tool_input) + "\n```")
+        emit(name, f"Blocked by otomode rule ({short(rule, 200)}): never {label}.{tail}")
         return
     if name == "PermissionRequest":
         rules = gap_rules(tool, tool_input)

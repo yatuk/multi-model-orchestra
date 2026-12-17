@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+- **otomode: `git rm --cached` is allowed.** It only untracks a file and keeps it on disk; it was denied as a
+  delete. `git rm` without `--cached` is still denied.
+- **otomode: every denial names the rule that fired.** QUESTIONS.md, the deny message and the end report's
+  cleanup list carry it: the command that was judged (`command: docker rm -f pg-test`), the regex rule after
+  a parse fallback, or the MCP name word. A bad pattern is easy to spot after a long run.
 - **otomode: pushes blocked at the remote.** The hook reads command lines, so a script the agent wrote got
   past it. While otomode is on every remote's push address points at `otomode-blocked://...`, so no push
   leaves however it is started (a script, `--no-verify`, an alias); `off` restores each remote's own push
