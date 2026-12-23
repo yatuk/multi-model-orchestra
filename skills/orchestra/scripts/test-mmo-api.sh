@@ -99,6 +99,9 @@ if [ $? -eq 3 ] && header | grep -q "status=failed" && grep -q "HTTP 500 FAKE: b
 if [ $? -eq 7 ] && header | grep -q "status=auth" && grep -q "no API key: set MMO_API_FAKE_KEY" "$T/out"; then ok "missing key -> auth"; else bad "missing key -> auth"; fi
 ( unset DEEPSEEK_API_KEY; run api --brief "$T/brief" -m deepseek:deepseek-v4-pro )
 if [ $? -eq 7 ] && grep -q "no API key: set DEEPSEEK_API_KEY" "$T/out"; then ok "table endpoint names its key variable"; else bad "table endpoint key variable"; fi
+( unset EDENAI_API_KEY; run api --brief "$T/brief" -m edenai:openai/gpt-latest )
+if [ $? -eq 7 ] && grep -q "no API key: set EDENAI_API_KEY" "$T/out"; then ok "edenai endpoint names its key variable"; else bad "edenai key variable"; fi
+if "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import mmo_api; sys.exit(0 if mmo_api.ENDPOINTS["edenai"] == ("https://api.edenai.run/v3", "EDENAI_API_KEY") else 1)' "$HERE"; then ok "edenai base URL and key variable in the table"; else bad "edenai table entry"; fi
 
 run api --brief "$T/brief"
 if [ $? -ne 0 ] && grep -q "endpoint:model" "$T/out"; then ok "no model names the endpoint:model format"; else bad "no model"; fi
