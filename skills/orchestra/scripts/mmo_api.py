@@ -38,7 +38,6 @@ ENDPOINTS = {
     "together": ("https://api.together.ai/v1", "TOGETHER_API_KEY"),
     "fireworks": ("https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
-    "edenai": ("https://api.edenai.run/v3", "EDENAI_API_KEY"),
     "ollama": ("http://localhost:11434/v1", ""),
     "lmstudio": ("http://localhost:1234/v1", ""),
 }

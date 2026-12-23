@@ -33,7 +33,6 @@ lane_model() {
         together)   LANE_KEYS="$LANE_KEYS TOGETHER_API_KEY" ;;
         fireworks)  LANE_KEYS="$LANE_KEYS FIREWORKS_API_KEY" ;;
         gemini)     LANE_KEYS="$LANE_KEYS GEMINI_API_KEY" ;;
-        edenai)     LANE_KEYS="$LANE_KEYS EDENAI_API_KEY" ;;
       esac
       ;;
   esac
